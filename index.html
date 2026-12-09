@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>실시간 무선 신호 탐지 및 위치 추정 매트릭스</title>
+    <style>
+        body {
+            font-family: 'Pretendard', -apple-system, sans-serif;
+            background-color: #0f172a;
+            margin: 0;
+            padding: 15px;
+            color: #e2e8f0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            box-sizing: border-box;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            background: #1e293b;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            overflow: hidden;
+            border: 1px solid #334155;
+        }
+        @media (min-width: 768px) {
+            body { padding: 20px; }
+            .container { flex-direction: row; }
+        }
+        .control-panel {
+            flex: 1;
+            padding: 20px;
+            background: #1e293b;
+            display: flex;
+            flex-direction: column;
+            border-bottom: 1px solid #334155;
+        }
+        @media (min-width: 768px) {
+            .control-panel { border-bottom: none; border-right: 1px solid #334155; max-width: 350px; }
+        }
+        h1 { font-size: 1.3rem; color: #f8fafc; margin-top: 0; margin-bottom: 15px; line-height: 1.4; }
+        #statusPanel {
+            background: #0f172a;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+            font-weight: bold;
+            margin-bottom: 20px;
+            border: 1px solid #334155;
+        }
+        .status-standby { color: #94a3b8; }
+        .status-scanning { color: #38bdf8; border-color: #0369a1 !important; box-shadow: 0 0 10px rgba(56,189,248,0.2); }
+        .status-alert { color: #f87171; border-color: #b91c1c !important; animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(248,113,113,0.4); } 70% { box-shadow: 0 0 0 10px rgba(248,113,113,0); } 100% { box-shadow: 0 0 0 0 rgba(248,113,113,0); } }
+
+        button {
+            display: block;
+            width: 100%;
+            padding: 16px;
+            font-size: 1.05rem;
+            font-weight: bold;
+            color: white;
+            background: #2563eb;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-bottom: 15px;
+            transition: background 0.2s;
+        }
+        button:hover { background: #1d4ed8; }
+        button:active { transform: translateY(2px); }
+        .stop-btn { background: #ef4444; display: none; }
+        .stop-btn:hover { background: #dc2626; }
+        .clear-btn { background: #475569; margin-top: auto; margin-bottom: 0; }
+        .clear-btn:hover { background: #334155; }
+
+        .terminal-panel {
+            flex: 2;
+            background: #020617;
+            padding: 15px;
+            display: flex;
+            flex-direction: column;
+        }
+        .terminal-header {
+            color: #64748b;
+            font-size: 0.85rem;
+            margin-bottom: 10px;
+            font-family: monospace;
+            display: flex;
+            justify-content: space-between;
+        }
+        .log-box {
+            flex: 1;
+            overflow-y: auto;
+            font-family: 'Courier New', Courier, monospace;
+            font-size: 0.9rem;
+            line-height: 1.5;
+        }
+        .log-entry { margin-bottom: 6px; word-break: break-all; border-bottom: 1px solid #1e293b; padding-bottom: 4px; }
+        .log-entry:last-child { border-bottom: none; }
+        .text-info { color: #4ade80; }
+        .text-alert { color: #f87171; font-weight: bold; }
+        .text-system { color: #38bdf8; }
+        .text-data { color: #a78bfa; }
+        .text-warning { color: #facc15; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="control-panel">
+        <h1>📡 실시간 무선 신호 탐지<br>& 위치 매트릭스</h1>
+        <div id="statusPanel" class="status-standby">상태: 대기 중<br><span style="font-size:0.8rem; font-weight:normal;">(스캔을 시작하세요)</span></div>
+        <button id="scanBtn" onclick="startContinuousScan()">▶ 실시간 주변 기기 스캔 시작</button>
+        <button id="stopBtn" class="stop-btn" onclick="stopScan()">■ 스캔 중지</button>
+        <button class="clear-btn" onclick="clearLogs()">기록 초기화</button>
+    </div>
+    <div class="terminal-panel">
+        <div class="terminal-header"><span>TERMINAL OUTPUT</span><span>[RSSI TO DISTANCE ALGORITHM]</span></div>
+        <div class="log-box" id="logBox">
+            <div class="log-entry text-system">[SYSTEM] 안드로이드/PC 크롬 Web Bluetooth 환경 감지됨.</div>
+            <div class="log-entry text-system">[SYSTEM] watchAdvertisements() API 스탠바이 완료.</div>
+        </div>
+    </div>
+</div>
+<script>
+    const logBox = document.getElementById("logBox");
+    const statusPanel = document.getElementById("statusPanel");
+    const scanBtn = document.getElementById("scanBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    let currentDevice = null;
+    let scanAbortController = null;
+
+    function logMessage(msg, className = "") {
+        const entry = document.createElement("div");
+        entry.className = `log-entry ${className}`;
+        entry.innerHTML = msg;
+        logBox.appendChild(entry);
+        logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function clearLogs() {
+        logBox.innerHTML = '<div class="log-entry text-system">[SYSTEM] 터미널 기록이 초기화되었습니다.</div>';
+        if(!currentDevice) {
+            statusPanel.className = "status-standby";
+            statusPanel.innerHTML = '상태: 대기 중<br><span style="font-size:0.8rem; font-weight:normal;">(스캔을 시작하세요)</span>';
+        }
+    }
+
+    function calculateDistance(rssi) {
+        // 환경 변수 (n=2.0~4.0)와 1m 앞 기준 RSSI(txPower)
+        const txPower = -59;
+        if (rssi === 0) return -1.0;
+        let ratio = rssi * 1.0 / txPower;
+        if (ratio < 1.0) { return Math.pow(ratio, 10).toFixed(2); }
+        else { return (0.89976 * Math.pow(ratio, 7.7095) + 0.111).toFixed(2); }
+    }
+
+    async function startContinuousScan() {
+        if (!navigator.bluetooth) {
+            logMessage("❌ [ERROR] 이 브라우저는 Web Bluetooth API를 지원하지 않습니다.", "text-alert");
+            alert("안드로이드 크롬 또는 PC 크롬 브라우저에서 실행해주세요.");
+            return;
+        }
+        try {
+            statusPanel.className = "status-scanning";
+            statusPanel.innerHTML = '상태: 블루투스 스캔 창 대기 중...';
+            logMessage("<br>[SYSTEM] 주변 기기 탐색을 위한 권한 요청 중...", "text-warning");
+
+            // 기기 선택
+            currentDevice = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: ['battery_service', 'device_information']
+            });
+
+            logMessage(`✅ [TARGET ACQUIRED] 기기 연결 성공`, "text-system");
+            logMessage(` • 기기 이름: ${currentDevice.name || "Unknown Device"}`, "text-info");
+            logMessage(` • 기기 ID: ${currentDevice.id}`, "text-info");
+            
+            statusPanel.innerHTML = `상태: ${currentDevice.name || "Unknown"} 신호 추적 중...`;
+            scanBtn.style.display = "none";
+            stopBtn.style.display = "block";
+
+            // 실시간 RSSI 수집 이벤트 등록
+            currentDevice.addEventListener('advertisementreceived', (event) => {
+                let rssi = event.rssi;
+                let dist = calculateDistance(rssi);
+                
+                let colorClass = "text-data";
+                if(rssi > -50) colorClass = "text-alert"; // 1m 이내 근접 시 빨간색 경고
+                
+                logMessage(`[RAW] RSSI: ${rssi}dBm | [CALC] 추정 거리: ${dist}m`, colorClass);
+                
+                if(rssi > -45) {
+                    statusPanel.className = "status-alert";
+                    statusPanel.innerHTML = `🚨 [경고] 타겟 기기 초근접 감지! (${dist}m)`;
+                } else {
+                    statusPanel.className = "status-scanning";
+                    statusPanel.innerHTML = `상태: ${currentDevice.name || "Unknown"} 신호 추적 중...`;
+                }
+            });
+
+            logMessage("[SYSTEM] 실시간 RSSI 데이터 스트림 수신 대기 중...", "text-system");
+            scanAbortController = new AbortController();
+            await currentDevice.watchAdvertisements({ signal: scanAbortController.signal });
+
+        } catch (error) {
+            logMessage(`❌ [ERROR/CANCELED] ${error.message}`, "text-alert");
+            statusPanel.className = "status-standby";
+            statusPanel.innerHTML = '상태: 스캔 중단됨';
+            resetButtons();
+        }
+    }
+
+    function stopScan() {
+        if (scanAbortController) {
+            scanAbortController.abort();
+            logMessage("<br>[SYSTEM] 실시간 신호 추적이 중지되었습니다.", "text-warning");
+        }
+        if (currentDevice && currentDevice.gatt.connected) {
+            currentDevice.gatt.disconnect();
+        }
+        currentDevice = null;
+        statusPanel.className = "status-standby";
+        statusPanel.innerHTML = '상태: 대기 중<br><span style="font-size:0.8rem; font-weight:normal;">(스캔을 시작하세요)</span>';
+        resetButtons();
+    }
+
+    function resetButtons() {
+        scanBtn.style.display = "block";
+        stopBtn.style.display = "none";
+    }
+</script>
+</body>
+</html>
